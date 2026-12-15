@@ -1,0 +1,78 @@
+# ============================================================
+# 驾驶员疲劳检测系统 — Python 依赖清单
+# 支持平台: Windows 11 / Linux (Ubuntu 20.04+) / macOS
+# Python: 3.10–3.13（推荐 3.12）
+# 版本矩阵更新日期: 2026-08（依据官方 PyPI 与 onnxruntime.ai 兼容表）
+# ============================================================
+
+# ---- 深度学习推理框架 ----
+# CPU 推理（所有平台通用，开发/调试用）。GPU 部署装 onnxruntime-gpu（见文末
+# CUDA 12 稳定线配方，**必须钉 ==1.26.0**，不钉会被 pip 拉到要 CUDA 13 的版本）
+onnxruntime>=1.20.0
+
+# ---- 深度学习训练框架 ----
+# ⚠️ torch 已不需要（2026-09-25）：INNO-2 个性化基线由卷积自编码器改造为
+# 纯 NumPy 统计基线（PCA），src/ 对 torch 的硬依赖归零——不要装（~1.5GB 无用
+# 负担，且其 CUDA DLL 会干扰 onnxruntime-gpu 的版本判断）。仅 scripts/train.py
+# 等训练脚本（不在本机跑）仍需要，届时单独装。原行保留作历史记录：
+# torch>=2.0.0
+
+# ---- 图像处理 ----
+# 4.8+ / 5.x 均兼容：基线采集人脸定位已改用 Model A（detect_a），
+# 不再依赖 Haar 级联（cv2.CascadeClassifier 在 OpenCV 5 已移除，2026-08-20 迁移）
+opencv-python>=4.8.0
+numpy>=1.24.0
+
+# ---- GUI 与音频 ----
+PySide6>=6.4.0
+pygame>=2.5.0
+
+# ---- 配置与工具 ----
+PyYAML>=6.0
+
+# ---- 测试 ----
+pytest>=7.0.0
+
+# ---- 运维脚本 ----
+# stability_test.py（长时稳定性）需要；主检测链路不依赖
+psutil>=5.9.0
+
+# ---- 硬件 IO（USB 继电器，可选）----
+pyserial>=3.5
+
+
+# ============================================================
+# GPU 部署说明（NVIDIA RTX 4060 等）— CUDA 12.x 稳定线（唯一支持）
+# ============================================================
+# ⚠️ 无 torch（2026-09-25 起）：Windows 无 torch 环境的 cuDNN 子库加载由
+#    src/platform_utils._register_nvidia_pip_dll_dirs() 注册 nvidia pip 包
+#    目录兜底（勿删该函数）。下列配方与 AGENTS.md「CUDA 12 稳定线」一致。
+#
+# 2026-08 更新：原 CUDA 13 主线（onnxruntime-gpu>=1.27）已移除——
+#   PyPI 无完整 cu13 运行时包，且本机驱动 566.24 只到 CUDA 12.7，够不到 13。
+#   不钉版本会被 pip 拉到 1.30+（要 CUDA 13），症状为 dry-run 报 Backend.CPU。
+#
+# ┌─────────────────────────────────────────────────────────┐
+# │ CUDA 12.x 稳定线（双平台同配方，WSL/Windows 均实测通过）│
+# │   onnxruntime-gpu == 1.26.0（必须钉版本）               │
+# │   补装 nvidia-cu12 运行时 pip 包                        │
+# │   **不装 torch**（见上文说明）                          │
+# │                                                         │
+# │   pip uninstall onnxruntime onnxruntime-gpu torch -y    │
+# │   pip install onnxruntime-gpu==1.26.0                   │
+# │   pip install "nvidia-cublas-cu12>=12.0" "nvidia-cudnn-cu12>=9.0" ^
+# │     nvidia-cufft-cu12 nvidia-curand-cu12 nvidia-cusolver-cu12 ^
+# │     nvidia-cusparse-cu12 nvidia-cuda-runtime-cu12 ^
+# │     nvidia-cuda-nvrtc-cu12 nvidia-nvjitlink-cu12          │
+# │                                                         │
+# │ （RTX 4060 = Ada SM 8.9，完整支持 CUDA 12.x）           │
+# └─────────────────────────────────────────────────────────┘
+# 安装后验证：python run.py --dry-run —— 必须输出 Backend.CUDA（程序会创建
+# 真实 CUDA session 以实际生效的 provider 为准，列表含 CUDA 只代表编译支持，
+# 缺 DLL 会静默回退 CPU）。
+# 2026-10-07 核实：WSL 环境实装 onnxruntime-gpu 1.26.0 + nvidia-*-cu12
+# （cublas 12.9 / cudnn 9.26 等），dry-run Backend.CUDA，与钉版一致。
+# ============================================================
+
+# ---- 训练脚本（可选，仅 scripts/train*.py 需要）----
+# pip install -e ".[train]"   # torch + ultralytics

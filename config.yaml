@@ -1,0 +1,294 @@
+# 驾驶员疲劳检测系统配置文件
+# 路径均为相对于项目根目录的相对路径
+
+camera:
+  # ⚠ Windows 摄像头编号会随插拔/重启漂移（实测 USB 重插后 0/1 对调过）：
+  # 换机或重插后先跑 scripts/diag_devices.py 确认真实摄像头编号
+  device_id: 0               # 2026-08-26 实测：重插后真实摄像头为 0（此前曾为 1）
+  # 2026-09-26 WSL 实测（usbipd-win 透传 Deli 1080P 摄像头）：等时传输有损——
+  # 1080p MJPG 仅 6.6~11.7fps 且约 13% 帧 JPEG 截断；720p MJPG bufsize=4 实测
+  # 19.9fps。720p 对 Model A(960)/Model B(640) 输入完全够用，故运行档位定 720p。
+  # （Windows 直连时该摄像头 1080p MJPG 可跑 30fps；若演示改回 Windows 再调回）
+  width: 1280
+  height: 720
+  fps: 30
+  # ---- 摄像头实时扫描（2026-09-18 新增）----
+  # 无摄像头时后台周期性探测，插入后自动接入——启动时没插摄像头也无需重启或
+  # 手动点「切换摄像头」；用户需求："打开软件后插上摄像头可直接使用"
+  auto_scan: true
+  auto_scan_interval_sec: 2.0   # 扫描间隔（秒）：过小会空耗 USB 枚举，2s 兼顾响应
+  max_scan_devices: 4           # 配置设备号无果时，额外扫描 0..N-1 号设备
+  read_fail_tolerance: 3        # 连续 N 次取帧失败才判定摄像头真断开（2026-09-28）：
+                                # USB 单帧抖动不罕见，首次失败即弃会造成 2 秒+黑屏；
+                                # 3 次 ≈ 0.2s，期间画面 hold-over 兜底。仅 auto_scan 路径生效
+  capture_thread: true          # 摄像头帧泵（2026-09-30）：后台线程持续取最新帧、
+                                # GUI 每拍零等待取用——「等帧 33ms+推理 60ms」的串行链
+                                # 拆成流水线，实时 ~10fps → ~15fps。false 一键回退直读
+                                # 老路径；仅 auto_scan 开启时生效（视频文件/CLI 不经泵）
+
+models:
+  model_a:
+    path: "models/Model_A/yolo11m_fatigue_fp16.onnx"   # 2026-10-07 换新模型（同路径覆盖旧文件）：20261007 训练版，val mAP50=0.649/mAP50-95=0.478
+    classes: ["face", "eye_closed", "mouth_open", "eye_open", "person"]
+    conf_threshold: 0.30
+    iou_threshold: 0.45
+  model_b:
+    path: "models/Model_B/yolo11m_behavior_fp16_640.onnx"   # 2026-10-07 换新模型@640：val mAP50=0.873/mAP50-95=0.593（旧模型同 val 仅 0.561/0.384）
+    classes: ["phone", "cigarette"]
+    conf_threshold: 0.20
+    iou_threshold: 0.50
+  hierarchical_inference:
+    enabled: true             # 重构默认开启：ROI 推理提升速度
+    model_b_interval_frames: 1  # Model B 每帧运行，与 Model A 频率一致
+    hand_expand_w: 0.3
+    hand_expand_h: 1.5
+  multi_person_filter:
+    enabled: true             # 多人防误检：只锁定主驾驶员
+    face_iou_threshold: 0.05  # face 与主 person 的关联 IoU 阈值
+    roi_expand_ratio: 0.30    # 眼口框关联判定的主 face 扩展比例
+    driver_side: "auto"       # 主驾驶员在画面哪一侧：auto|right|left（默认 auto = 不做左右假设）
+                              # 默认判据是**就近**：摄像头朝向主驾，主驾即画面中最近的
+                              # person/face（框面积最大），与 face_roi 取最大脸的准则一致；
+                              # 实测优于"最大置信度"——双人场景两人置信度裕度仅约 5%，
+                              # 主驾姿态一变就会锁到副驾，副驾眼口随即污染疲劳判定。
+                              # 若实际布局下"就近"仍锁错（如副驾坐得更靠前），可显式指定
+                              # right/left 做位置覆盖；不设置保持 auto 即可
+  eye_dedup:                    # 眼部同帧去重（2026-10-26）：低头时 Model A **异眼共帧**
+                                # 输出——一只眼 open、另一只 pseudo-closed（框分属两眼
+                                # 零重叠；低头看手机录屏实测 94% 的 eye_closed 帧与
+                                # eye_open 共帧），伪闭眼抬高 PERCLOS/连续闭眼，把
+                                # 「低头看手机」误升级成疲劳 CRITICAL
+    enabled: true               # 帧内有任一 eye_open 即丢弃全部 eye_closed；真闭眼双眼
+                                # 同闭、无 eye_open 共帧（01-03 素材 2369 帧共存率 0%）
+                                # 不受影响。false = 关闭去重
+    grace_frames: 3             # 眨眼宽限（2026-10-28）：连续共帧前 N 帧放行。眨眼是
+                                # 1~3 帧瞬态（眨眼帧上模型几乎必然同帧吐出低置信
+                                # eye_open 重复框），首版无宽限把真眨眼全吃掉——
+                                # 实机眨眼率 21~37/min → 0.0/min(满窗)、PERCLOS 恒 0
+                                # （回归实录）。低头伪闭眼持续数秒，第 N+1 帧起照常
+                                # 抑制。0 = 无宽限（首版语义）
+
+# ---- 创新点 INNO-3：几何感知分神判定配置 ----
+# 用检测框几何关系验证 phone/cigarette 是否真的在使用，消解远处静止误报
+geometry_verification:
+  enabled: true
+  iou_near_face_threshold: 0.10   # 行为框与人脸 IoU 超此值 → 贴近面部。
+                                  # 2026-10-26 收紧（0.05→0.10，用户拍板「略减绿」）：
+                                  # 实测误报 + 演示灰框太少；叼烟/贴耳电话的框与脸
+                                  # 重叠远超 0.10，真实使用不受影响
+  center_dist_face_ratio: 1.0     # 行为框中心到人脸中心距离 / 人脸高度 < 此值 → 贴近。
+                                  # 2026-10-26 收紧（1.2→1.0，同上）：1 个脸高内才算贴，
+                                  # 略远的持握转灰转 PEN
+  far_dist_face_ratio: 2.5        # 距离 / 人脸高度 > 此值 → 远处
+  stationary_face_ratio: 0.04     # 跨帧位移 / 人脸高度 < 此值 → 静止（放置状态）。
+                                  # 批次二归一化（2026-09-16）：替代绝对像素 stationary_px=8
+                                  # （1080p 特写脸高约 200px 标定：8/200=0.04），换相机/改
+                                  # 分辨率物理语义不变
+  min_verified_frames: 3          # 连续 N 帧验证通过才输出使用信号（抗抖，帧数下限）
+  min_verified_sec: 0.10          # 连续 VERIFIED 时长下限（秒）：按帧率换算，30fps 下=3 帧
+                                  # 行为不变；高帧率自动加帧，防帧率提升后去抖强度缩水（1-0 时间制）
+  pending_hold_frames: 15         # PENDING 桥接上限（帧，30fps 下≈0.5s；0=旧无限制）。
+                                  # 2026-10-28 新增（灰框报警复盘）：PENDING 中性
+                                  # 桥接原为吸收单帧抖动，实测被侧举手机的成片
+                                  # PENDING（透视门拒 VER）撑住 290 帧（≈10s），
+                                  # 行为持续 5s 时钟照样攒满 → 灰框仍 DANGER。
+                                  # 限时后锁存最多桥 0.5s，报警需真实 VER 密度
+  hand_zone_body_top: 0.30        # 手部活跃区：person 框纵向起点比例。
+                                  # 2026-10-28 收紧（0.15→0.30，灰框报警复盘）：
+                                  # 侧举手机（头侧、耳高约在 person 框 15%~30% 段）
+                                  # 原在区内、区路径放行 VER 闪烁供弹报警；上界提到
+                                  # 0.30 后区带只盖躯干（胸前持握约 35%~50% 不受影
+                                  # 响），头侧带出区——贴耳打电话本就走中心距路径
+                                  # （<1.0 脸高），不受影响
+  hand_zone_body_bottom: 0.50     # 手部活跃区：person 框纵向终点比例。
+                                  # 2026-10-26 收紧（0.60→0.50，用户拍板「略减绿」）：
+                                  # 砍掉 50%~60% 段（大腿根/支架高位），腿上低位、
+                                  # 仪表台支架手机不再仅凭「在上半身区内」判绿；
+                                  # 胸前持握（约 35%~50%）仍在区内不受影响
+  hand_zone_x_inset: 0.28         # 手部活跃区：person 框每侧横向内缩比例。
+                                  # 2026-10-26 收紧（0.10→0.28，用户实测反馈）：
+                                  # 手持手机举到头侧（眼不离摄像头/路面）原凭「在上半身
+                                  # 区内」判绿——实测手机中心落在 person 框跨度约 77% 处，
+                                  # 旧区带 10%~90% 全吞。区带收至 28%~72% 后侧向举机
+                                  # 出区（IoU/中心距均不过 → 灰框 PENDING）；胸前持握
+                                  # （约 40%~60% 跨度）仍稳在区内，贴耳打电话本就不靠
+                                  # 区内路径（中心距 <1.0 脸高放行），均不受影响
+  perspective_width_ratio: 1.4    # 透视门（2026-10-19）：行为框宽 > 人脸框宽×此值
+                                  # → 判定伸向摄像头，拒绝 VER（显示为灰）。2D 投影
+                                  # 歧义：手机伸向镜头时投影放大且与脸框重叠，IoU/
+                                  # 中心距判据被「伪装」满足（实测：人机距离不变、
+                                  # 无打电话动作，灰框随靠近镜头变绿）。正常使用时
+                                  # 行为框与脸框同量级，实测素材不触发此门
+  mouth_open:                     # ---- Model A 哈欠几何验证（INNO-3 扩展，2026-10-07）----
+                                  # 压制说话/低语等非哈欠张嘴误检 + 香烟贴嘴时驳回哈欠。
+                                  # 设计与标定协议见 src/geometry_verifier.py 末尾 mouth_open 段落注释
+                                  # 形状阈值已于 2026-10-07 按标定视频实测冻结
+                                  # （单人单视频，素材与 calibration/README.md 已按用户要求
+                                  #  清理，逐帧数据存 outputs/mouth_calib_*.csv；
+                                  #  依据：非哈欠段 h_ratio 全 ≤0.24 / MAR p90 ≤1.12，
+                                  #  哈欠段 h_ratio 中位 0.59~0.66 / MAR 中位 1.24~1.81）
+    enabled: true                 # false 一键回退现行为（纯置信度）；config 缺此子段时
+                                  # 代码缺省也是 false（新部署不漂移）
+    mar_threshold: 1.20           # 嘴框高/宽比门槛。⚠️ 本模型嘴框天然含下颌、偏高（低语
+                                  # 中位即 0.75），初版常识值 0.45 被标定否决——负样本
+                                  # p90=1.12/最大 1.15，标定间隙值 1.15 后按用户要求
+                                  # 微调收紧至 1.20 留裕量（换演示者需复核）
+    height_face_ratio: 0.26       # 嘴框高/脸高门槛（与上条 OR，**主判据**）：非哈欠段全部
+                                  # ≤0.24，哈欠段中位 0.59~0.66，标定间隙值 0.25 后按
+                                  # 用户要求微调收紧至 0.26（负样本零通过 + 裕量）
+    center_xy_tolerance: 0.10     # 位置门 x 容差（占脸宽，FP16 ±0.5px 抖动兜底）。
+                                  # 位置门 = x ±容差 + y 在脸框带内。⚠️ 原设计的「下半区
+                                  # 45% 线」已按标定撤销：深哈欠头后仰、脸框退化（实测
+                                  # 312→171px、上脸丢失），固定比例 y 线会压到嘴中心上方，
+                                  # 把哈欠最深帧全拒（148 个 REJECTED 全在哈欠段）；防眼区
+                                  # 误检由形状门承担（实测眼睛框 h/face≈0.08 << 0.25）
+    cig_mouth_iou_threshold: 0.10 # 香烟框与嘴框 IoU 超此值视为抽烟动作 → 驳回哈欠
+    min_verified_frames: 2        # 连续 N 帧 VERIFIED 才确认（防单帧形状尖峰）
+    min_verified_sec: 0.20        # 连续 VERIFIED 时长下限（时间制，帧率自适应）：
+                                  # 10fps=2 帧、17fps≈3 帧、30fps=6 帧——说话尖峰
+                                  # 0.15~0.25s 在 ≥17fps 下被时长下限拦住
+    absent_reset_sec: 0.5         # 连续无 mouth_open 检出超过此值才清零（短漏检桥接：
+                                  # 新 Model A mouth_open recall 仅 0.42，真哈欠约六成帧
+                                  # 无框，无桥接会把真哈欠切碎）
+
+preprocessing:
+  brightness_threshold_high: 120
+  brightness_threshold_low: 60
+  brightness_threshold_dark: 30
+  # 明亮/正常档不做 CLAHE（返回原帧），故无对应 clip 参数（2026-09-18 清理死键）
+  clahe_clip_dark: 3.0
+  clahe_clip_extreme_dark: 4.0
+  denoise_strength: 5             # （已弃用，1-1 后仅作 NLM 回退参数保留）
+  # ---- 1-1 暗光链路（2026-09-13）：bilateral 替代 NLM（220ms+/帧 → 个位数 ms），
+  # 工作分辨率 960 与 Model A 输入同宽（暗光不再喂 640 上采样图）----
+  dark_work_width: 960
+  bilateral_d_dark: 5             # 暗光档（30~60）：轻降噪（d=5 σ=30）
+  bilateral_sigma_dark: 30
+  bilateral_d_extreme_dark: 7     # 极暗档（<30）：更强降噪（d=7 σ=50）
+  bilateral_sigma_extreme_dark: 50
+
+# ---- 动作模糊检测（W2 尾巴）：Laplacian 方差拒帧 ----
+# 模糊帧跳过推理（省算力 + 避免检测器在糊帧上给出错误框），时序按"无检出"推进，画面用上一帧结果保持
+# 2026-08-20 实拍校准：算法改为 640 宽缩放后计算（跨分辨率稳定），本机摄像头
+# 正常帧实测分布 66-97，阈值取最小值一半（33）——仅严重模糊才拒，防误拒致框冻结
+motion_blur:
+  enabled: true
+  laplacian_threshold: 33.0    # 640 宽缩放后的 Laplacian 方差，低于此值 → 模糊帧
+  max_consecutive_skip: 5      # 连续拒帧上限，超过强制推理一帧（防"失明"）
+
+temporal:
+  fast_window_frames: 30
+  mid_window_frames: 300
+  fast_confidence_threshold: 0.35
+  behavior_confidence_threshold: 0.35   # phone/cigarette 独立阈值
+  slow_window_frames: 150
+  perclos_min_consecutive_frames: 15
+  perclos_warn_threshold: 0.25
+  perclos_danger_threshold: 0.35
+  perclos_critical_threshold: 0.50
+  blink_rate_low_threshold: 8.0
+  blink_rate_window_sec: 60         # 眨眼率统计窗口（秒）：满窗密度估计——未满窗不发布、
+                                    # 不参与"低眨眼率"WARNING（2026-09-18 重做：10s 窗只有
+                                    # 2-3 个事件统计上不成立，正常驾驶员约 15% 窗口会被判
+                                    # "低眨眼率"；用户实测 3 分钟级观测亦不稳——证据不足不报警）
+  blink_rate_min_perclos_ratio: 0.5 # 低眨眼率**不单独报警**（2026-09-18 用户实测修复）：
+                                    # 屏幕作业时正常眨眼率即 5-7 次/分钟（低于阈值 8.0 属常态），
+                                    # 且 R1/R3 门控会漏计眨眼 → 单靠它必然误报。现要求同时满足
+                                    # rate>0（有实际眨眼事件）且 PERCLOS ≥ warn 门槛 × 本比例
+                                    # （0.5×0.25=0.125，即"眨眼变少 + 已有闭眼苗头"两弱信号同向）
+  # ---- 重构变更：行为报警改为时间戳计数 ----
+  behavior_duration_sec: 5.0            # 新增：行为持续判定改用时间（秒）
+  cigarette_duration_sec: 0.0           # 香烟报警所需持续秒数：0=出现即报（2026-09-28 (a) 方案
+                                        # 收紧为**贴脸才报**：即报保留但要求烟框贴近面部——
+                                        # 手里拿着不抽的烟（几何 REJ）与细长物误检不再触发，
+                                        # 叼到嘴边立即报；5.0=完整几何锁存模式）
+                                        # 恢复验证模式改回 5.0
+  eye_closed_debounce_sec: 0.065        # R3 闭眼去抖时长（秒，1-0 时间制）：按帧率换算，30fps 下
+                                        # =2 帧行为不变；2 帧下限兜底低帧率（2026-09-13）
+
+alarm:
+  # 注：sensitivity 死键已清理（2026-09-18，从未被代码读取）
+  sound_dir: "assets/sounds/"
+  volume: 0.8
+  muted: false
+  cooldown:                      # 同等级两次播放的最小间隔（2026-09-18 行为变更：
+                                 # "仅升级播放"→"冷却重播"——持续高级别超冷却周期重播，
+                                 # 用户拍板 P2-10；升级同受冷却约束，等级振荡不会连发）
+    WARNING: 8.0
+    DANGER: 7.0
+    CRITICAL: 3.0
+
+# gui 段已清理（2026-09-18）：theme/overlay_alpha/show_fps 三个键自重构以来
+# 无任何代码读取（PySide6 界面参数硬编码于 src/gui.py），死键移除
+
+review:
+  capture_count: 20
+  auto_interval_sec: 3.0       # 自动模式截帧间隔（秒）
+  min_runtime_sec: 10
+  per_image_score: 1.75
+  max_score: 35.0
+  output_dir: "outputs/review"
+  result_json: "outputs/review_result.json"
+  report_txt: "outputs/review_report.txt"
+  thumbnail_size: [240, 180]
+  grid_columns: 4
+
+# ---- 创新点 INNO-1：双模态协同注意力配置 ----
+cross_modal_attention:
+  enabled: true
+  phone_threshold: 0.60
+  eye_threshold: 0.70
+  cig_threshold: 0.50
+  eye_closed_modifier: 0.18
+  phone_roi_expand: 0.20
+  iou_modifier: 0.10
+  alarm_escalation_enabled: true
+  face_quality_threshold: 0.40
+  phone_boost_threshold_floor: 0.30  # 规则2 灵敏度反馈下限（批次二接线）：boost 生效时
+                                     # is_phone 判定阈值 0.35 临时下调（0.35-0.20→0.30 有下限），
+                                     # 使更低置信度手机检出也计入判定——抬 NMS IoU 阈值
+                                     # 改不了 get_scores 的同类 max（评审勘误2），此为有效旋钮
+  attention_weights:
+    face:      {eye_closed: 0.15, mouth_open: 0.10, phone: 0.10, cigarette: 0.05}
+    eye_closed: {face: 0.20, mouth_open: 0.25, phone: 0.15, cigarette: 0.10}
+    mouth_open: {face: 0.10, eye_closed: 0.20, phone: 0.05, cigarette: 0.20}
+    phone:     {face: 0.05, eye_closed: 0.15, mouth_open: 0.05, cigarette: 0.05}
+    cigarette: {face: 0.05, eye_closed: 0.05, mouth_open: 0.10, phone: 0.05}
+
+# ---- 创新点 INNO-2：个性化驾驶基线配置 ----
+personal_baseline:
+  enabled: true
+  camera_adjust_sec: 5          # 基线采集前摄像头调整等待时间（秒）
+  collection_duration_sec: 30.0
+  collection_timeout_sec: 60.0
+  sample_interval_ms: 200
+  roi_size: [128, 128]
+  # ---- 2026-09-25 INNO-2 改造：自编码器 → 纯 NumPy 统计基线（PCA）----
+  # 原 autoencoder_epochs / autoencoder_lr 已失效：PCA 是闭式解，无 epoch 与学习率，
+  # 也无需在本机训练（标定从"等 15 个 epoch"变为秒级完成）。
+  pca_variance_target: 0.95     # 主成分按累计方差贡献率选取的目标
+  pca_max_components: 48        # 主成分数量上限（同时约束模型文件大小与拟合耗时）
+  anomaly_std_multiplier: 3.0
+  ema_alpha: 0.01
+  # reconstruction_error / augmentation 死键已清理（2026-09-18）：
+  # 增强参数硬编码于 baseline._augment_frames（亮度±10%/旋转±5°/水平翻转）
+  fusion:
+    ae_weight: 0.6
+    perclos_weight: 0.4
+    warn_threshold: 0.65
+    danger_threshold: 0.75
+    critical_threshold: 0.85
+    perclos_support_floor: 0.25   # PERCLOS 支持约束（1-2）：融合抬级需 perclos_norm≥0.25
+                                  # （实际 PERCLOS≥0.125）——自编码器只做放大器，不独立报警
+
+# ---- 重构新增：物理 IO 反馈（USB 继电器 + LED） ----
+physical_io:
+  enabled: true                 # 2026-08-28 W5 硬件联调：CH340(COM3)+继电器已实测通过
+  port: "auto"                  # "auto" = 自动扫描 CH340 COM 口，或手动指定如 "COM3"
+  baudrate: 9600
+  active_low: false             # 低电平触发反转已实现（2026-09-18）：true 时命令字节按位反转；
+                               # 实际接线为低电平触发时置 true 并跑 scripts/hardware_check.py 复验
+  led_mapping:
+    WARNING: "yellow"
+    DANGER: "yellow_red"
+    CRITICAL: "red_flash"

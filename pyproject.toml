@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fatigue-detection"
+dynamic = ["version"]
+description = "驾驶员疲劳驾驶检测系统 — 重构版（跨平台）"
+requires-python = ">=3.10"
+authors = [
+    {name = "疲劳检测团队"}
+]
+license = {text = "MIT"}
+readme = "README.md"
+dependencies = [
+    "onnxruntime>=1.20.0",
+    # OpenCV 4.8+/5.x 均兼容：基线采集人脸定位已改用 Model A，无 Haar 依赖
+    "opencv-python>=4.8.0",
+    "numpy>=1.24.0",
+    "PySide6>=6.4.0",
+    "pygame>=2.5.0",
+    "PyYAML>=6.0",
+    "pyserial>=3.5",
+]
+
+[project.optional-dependencies]
+# GPU 推理（CUDA 12.x 稳定线，唯一支持，4060 实测）：
+#   部署环境请用 scripts/setup_env.ps1 一键配置（含 nvidia-cu12 运行时包与 torch cu126）。
+#   手动安装要点：onnxruntime-gpu==1.26.0 + torch cu126（PyTorch 官方源）+ nvidia-cu12 运行时包，
+#   三者 CUDA 主版本必须一致，否则 CUDAExecutionProvider 静默回退 CPU。
+#   torch 不从本 extra 安装，避免装到 PyPI 默认版（CUDA 13）与 1.26 不匹配。
+gpu = ["onnxruntime-gpu==1.26.0"]
+gpu-cuda12 = ["onnxruntime-gpu==1.26.0"]
+dev = ["pytest>=7.0.0"]
+# 仅训练脚本（scripts/train*.py 等）需要；推理与基线模块不依赖 torch
+train = ["torch>=2.0.0", "ultralytics>=8.2.0"]
+
+[tool.setuptools_scm]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*", "scripts*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
