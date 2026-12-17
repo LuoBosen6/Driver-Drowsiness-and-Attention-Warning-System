@@ -5,7 +5,6 @@
 > **模型**：Model A `models/Model_A/yolo11m_fatigue_fp16.onnx`（5 类疲劳，输入 960）、
 > Model B `models/Model_B/yolo11m_behavior_fp16_640.onnx`（phone/cigarette，输入 640，无 P2 头），
 > 二者均 FP16、各约 20.1M 参数。
-> **2026-10-07 已换装 2026-10 新训练版**（10-16 同 val 新旧同台验证：A 与旧版持平略优、B 全面胜出）。
 
 ## 目录
 
